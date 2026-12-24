@@ -1,0 +1,34 @@
+# Radar
+
+The last hour of US weather radar, loaded fast. One static page: no accounts, ads, server or dependencies.
+
+## Run it
+
+    python3 -m http.server 8137 --bind 127.0.0.1
+
+Then open http://localhost:8137.
+
+## How it works
+
+- **Data:** NOAA/NWS MRMS base reflectivity (`conus_bref_qcd`), lower 48 only, straight from
+  `opengeo.ncep.noaa.gov`. No API key. NOAA publishes a frame about every 2 minutes and keeps 2 hours.
+- **Speed:** one image per frame instead of map tiles, about one frame per 4 minutes, all requested at
+  once, and never at finer detail than the radar has (~1 km). `BUCKET`, `NATIVE_M` and `MARGIN` in
+  `app.js` control this.
+- **Refresh:** every 2 minutes while the page is visible; only new frames are downloaded.
+- **Failures are shown, not hidden:** a banner appears if NOAA doesn't answer or its newest frame is
+  over 15 minutes old, because an empty map would otherwise look like "no rain".
+- **Privacy:** location and last view stay in the browser's localStorage. NOAA sees which map area is
+  requested. Never commit a home location; this repo is meant to be public.
+
+## Files
+
+- `index.html`, `app.js`: the whole app
+- `map.json`: state and county lines, built by `tools/build_map.py` (US Census data via us-atlas)
+- `icon-*.png`: built by `tools/build_icons.py`
+
+## Decisions (2026-12-24)
+
+- **GitHub Pages, not the homelab:** radar matters most in storms, when home power may be out.
+- **NOAA, not RainViewer:** RainViewer has 10-minute frames and caps zoom at 7.
+- **Iowa State (IEM)** is a viable backup source; not wired in.
