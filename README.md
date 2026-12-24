@@ -12,12 +12,16 @@ Then open http://localhost:8137.
 
 - **Data:** NOAA/NWS MRMS base reflectivity (`conus_bref_qcd`), lower 48 only, straight from
   `opengeo.ncep.noaa.gov`. No API key. NOAA publishes a frame about every 2 minutes and keeps 2 hours.
+- **Zoomed in:** under about 60 miles across, it switches to the nearest NEXRAD station's own
+  super-resolution reflectivity (`<id>_sr_bref`, ~250 m near the station) and names it in the corner. If
+  no station is within ~90 miles, or the nearest has no usable image or nothing newer than 20 minutes, it
+  stays on the national view and says so. Station data is unfiltered, so expect clutter close to the radar.
 - **Speed:** one image per frame instead of map tiles, about one frame per 4 minutes, all requested at
-  once, and never at finer detail than the radar has (~1 km). `BUCKET`, `NATIVE_M` and `MARGIN` in
+  once, and not at much finer detail than the radar has. `BUCKET`, `MARGIN` and each source's `detail` in
   `app.js` control this.
 - **Refresh:** every 2 minutes while the page is visible; only new frames are downloaded.
 - **Failures are shown, not hidden:** a banner appears if NOAA doesn't answer or its newest frame is
-  over 15 minutes old, because an empty map would otherwise look like "no rain".
+  over 15 minutes old (20 for a single station), because an empty map would otherwise look like "no rain".
 - **Privacy:** location and last view stay in the browser's localStorage. NOAA sees which map area is
   requested. Never commit a home location; this repo is meant to be public.
 
@@ -25,6 +29,7 @@ Then open http://localhost:8137.
 
 - `index.html`, `app.js`: the whole app
 - `map.json`: state and county lines, built by `tools/build_map.py` (US Census data via us-atlas)
+- `stations.json`: NEXRAD station names and positions, built by `tools/build_stations.py` (NWS list)
 - `icon-*.png`: built by `tools/build_icons.py`
 
 ## Decisions (2026-12-24)

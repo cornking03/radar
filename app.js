@@ -1,14 +1,23 @@
 // One hour of NOAA radar on a canvas. No dependencies, no server, no accounts.
 // Coordinates are Web Mercator metres; view.mpp is Mercator metres per CSS pixel.
-const WMS = 'https://opengeo.ncep.noaa.gov/geoserver/conus/conus_bref_qcd/ows?service=WMS';
+const GEO = 'https://opengeo.ncep.noaa.gov/geoserver';
+// Two kinds of source: the national mosaic, and one radar station's own finer picture when zoomed in.
+// detail = metres per image pixel worth asking for; stale = how old the newest frame may get.
+const NATIONAL = { id: 'US', layer: 'conus_bref_qcd', wms: `${GEO}/conus/conus_bref_qcd/ows?service=WMS`,
+  detail: 700, stale: 15 * 60e3 };
+const station = ([id, name, lon, lat]) => ({ id, name, x: mercX(lon), y: mercY(lat),
+  layer: `${id.toLowerCase()}_sr_bref`, detail: 200, stale: 20 * 60e3,
+  wms: `${GEO}/${id.toLowerCase()}/${id.toLowerCase()}_sr_bref/ows?service=WMS` });
+const STATION_IN = 100e3;     // switch to a station when the screen is narrower than this (metres)
+const STATION_OUT = 120e3;    // and back to national when wider than this
+const STATION_RANGE = 150e3;  // beyond this a station's beam is too wide and too high to help
+const DOWN_FOR = 5 * 60e3;    // wait this long before retrying a station that isn't reporting
 const HOUR = 3600e3;
 const BUCKET = 4 * 60e3;      // NOAA publishes every ~2 min; one frame per 4 min is plenty
 const REFRESH = 2 * 60e3;
 const TIMEOUT = 15e3;
-const STALE = 15 * 60e3;
 const STEP_MS = 160;          // animation speed
 const HOLD_MS = 1200;         // pause on the newest frame
-const NATIVE_M = 700;         // radar pixels are ~1 km; asking for finer only costs time
 const MARGIN = 1.15;          // load slightly more than the screen so small drags have data
 const R = 6378137;
 const US = { x: -10630000, y: 4700000, width: 6200000 };
@@ -31,6 +40,9 @@ let me = store.get('me');     // { x, y }, stays on this device
 let outlines = null;
 let frames = [];              // oldest first: { t, time, img, box }
 let quick = null;             // newest image, shown before the time list is known
+let stations = [];
+let shown = null;             // the source the frames came from
+const down = new Map();       // station id -> when it last failed
 let current = 0;
 let playing = false;
 let wantPlay = !matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -40,7 +52,7 @@ let lastLoad = 0;
 // ---------- drawing ----------
 
 function draw() {
-  const f = frames[current]?.img ? frames[current] : quick;
+  const f = [frames[current], frames.at(-1), quick].find((c) => c?.img);
   rctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   rctx.clearRect(0, 0, W, H);
   if (f?.img) {
@@ -125,7 +137,7 @@ function label() {
   const text = new Date(f.t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   $('when').firstElementChild.textContent = text;
   $('when').lastElementChild.textContent = !f.img ? 'not loaded' : min < 1 ? 'just now' : `${min} min ago`;
-  $('when').classList.toggle('old', Date.now() - frames.at(-1).t > STALE);
+  $('when').classList.toggle('old', Date.now() - frames.at(-1).t > shown.stale);
   slider.setAttribute('aria-valuetext', text);
 }
 
@@ -142,8 +154,8 @@ async function get(url, signal) {
   return res;
 }
 
-async function frameTimes(signal) {
-  const xml = await (await get(`${WMS}&version=1.3.0&request=GetCapabilities`, signal)).text();
+async function frameTimes(src, signal) {
+  const xml = await (await get(`${src.wms}&version=1.3.0&request=GetCapabilities`, signal)).text();
   const list = xml.match(/<Dimension[^>]*name="time"[^>]*>([^<]+)</)?.[1].split(',') ?? [];
   const all = list.map((s) => ({ time: s.trim(), t: Date.parse(s) })).filter((f) => f.t);
   if (!all.length) throw new Error('no frame times');
@@ -162,14 +174,36 @@ export function pickFrames(all) {
   return picked;
 }
 
-function request() {
+// Ground metres per Mercator metre at the middle of the view.
+const shrink = () => 1 / Math.cosh(view.y / R);
+
+// Picks what to load for this view. note explains why a zoomed-in view is still national.
+function pickSource() {
+  const wide = Math.min(W, H) * view.mpp * shrink();
+  if (!stations.length || wide > (shown && shown !== NATIONAL ? STATION_OUT : STATION_IN)) return { src: NATIONAL, note: '' };
+  let src = null, best = Infinity;
+  for (const s of stations) {
+    const d = Math.hypot(s.x - view.x, s.y - view.y) * shrink();
+    if (d < best) { best = d; src = s; }
+  }
+  if (best > STATION_RANGE) return { src: NATIONAL, note: 'National view · no station close enough' };
+  if (Date.now() - (down.get(src.id) ?? 0) < DOWN_FOR) return { src: NATIONAL, note: downNote(src) };
+  return { src, note: `${src.name} (${src.id})` };
+}
+const downNote = (src) => `National view · ${src.name} (${src.id}) isn’t reporting`;
+
+function setNote(text) {
+  $('src').textContent = text;
+  $('src').hidden = !text;
+}
+
+function request(src) {
   const w = W * MARGIN, h = H * MARGIN;
-  const ground = view.mpp * Math.cos(2 * Math.atan(Math.exp(view.y / R)) - Math.PI / 2);
-  const k = Math.min(dpr, ground / NATIVE_M, 1600 / Math.max(w, h));
+  const k = Math.min(dpr, view.mpp * shrink() / src.detail, 1600 / Math.max(w, h));
   const width = Math.max(64, Math.round(w * k)), height = Math.max(64, Math.round(h * k));
   const hw = (w / 2) * view.mpp, hh = (h / 2) * view.mpp;
   const box = [view.x - hw, view.y - hh, view.x + hw, view.y + hh].map(Math.round);
-  const url = `${WMS}&version=1.1.1&request=GetMap&layers=conus_bref_qcd&styles=&srs=EPSG:3857`
+  const url = `${src.wms}&version=1.1.1&request=GetMap&layers=${src.layer}&styles=&srs=EPSG:3857`
     + `&format=image/png8&transparent=true&width=${width}&height=${height}&bbox=${box}`;
   return { url, box };
 }
@@ -186,17 +220,17 @@ async function image(url, signal) {
   }
 }
 
+const progress = (p) => { $('bar').firstElementChild.style.width = p >= 1 ? 0 : `${p * 100}%`; };
+
 async function load() {
   job?.abort();
   const { signal } = job = new AbortController();
   lastLoad = Date.now();
-  const { url, box } = request();
-  const sameBox = (f) => f.img && String(f.box) === String(box);
-  const progress = (p) => { $('bar').firstElementChild.style.width = p >= 1 ? 0 : `${p * 100}%`; };
   progress(0.05);
 
-  // Paint the newest image without waiting for the list of times.
+  // Paint the newest national image without waiting for the list of times.
   if (!frames.length) {
+    const { url, box } = request(NATIONAL);
     image(url, signal).then((img) => {
       if (signal.aborted) return;
       quick = { img, box };
@@ -204,43 +238,72 @@ async function load() {
     }).catch(() => {});
   }
 
+  const { src, note } = pickSource();
   try {
-    const next = await frameTimes(signal);
-    if (signal.aborted) return;
-    const wasNewest = current >= frames.length - 1, shown = frames[current]?.t;
-    const old = new Map(frames.map((f) => [f.t, f]));
-    frames = next.map((f) => old.get(f.t) ?? f);
-    for (const [t, f] of old) if (!frames.includes(f)) { f.img?.close(); old.delete(t); }
-    slider.max = frames.length - 1;
-    const same = frames.findIndex((f) => f.t === shown);
-    showFrame(wasNewest || same < 0 ? frames.length - 1 : same);
-
-    const todo = frames.filter((f) => !sameBox(f)).reverse(); // newest first
-    let done = 0, failed = 0;
-    await Promise.all(todo.map(async (f) => {
-      try {
-        const img = await image(`${url}&time=${f.time}`, signal);
-        if (signal.aborted) return img.close();
-        f.img?.close();
-        f.img = img;
-        f.box = box;
-        if (f === frames[current]) { draw(); label(); }
-      } catch { failed++; }
-      if (!signal.aborted) progress(++done / todo.length);
-    }));
-    if (signal.aborted) return;
-    const newestFailed = !sameBox(frames.at(-1));
-    message(failed === 0 ? '' : failed === todo.length ? 'NOAA radar isn’t responding. Trying again in 2 minutes.'
-      : newestFailed ? 'The newest radar image didn’t load.' : '');
-    if (Date.now() - frames.at(-1).t > STALE) message('NOAA’s newest radar image is old. Conditions may have changed.');
-    if (wantPlay && failed < todo.length) play(true);
-    wantPlay = false;
+    if (src === NATIONAL) await loadFrames(NATIONAL, note, signal);
+    else {
+      try { await loadFrames(src, note, signal); } catch {
+        if (signal.aborted) return;
+        if (navigator.onLine) down.set(src.id, Date.now());
+        await loadFrames(NATIONAL, navigator.onLine ? downNote(src) : '', signal);
+      }
+    }
   } catch {
     if (signal.aborted) return;
     message(navigator.onLine ? 'NOAA radar isn’t responding. Trying again in 2 minutes.' : 'You’re offline.');
     if (!frames.length) $('when').firstElementChild.textContent = 'No radar';
   }
-  progress(1);
+  if (!signal.aborted) progress(1);
+}
+
+// Loads an hour from one source. When the source changes, the old picture stays up until the new
+// source's newest image has arrived. Throws if a station has nothing recent to show.
+async function loadFrames(src, note, signal) {
+  const { url, box } = request(src);
+  const sameBox = (f) => f.img && String(f.box) === String(box);
+  const next = await frameTimes(src, signal);
+  if (signal.aborted) return;
+  const isStation = src !== NATIONAL;
+  if (isStation && Date.now() - next.at(-1).t > src.stale) throw new Error('station is stale');
+
+  const old = new Map(src === shown ? frames.map((f) => [f.t, f]) : []);
+  const list = next.map((f) => old.get(f.t) ?? f);
+  const install = () => {
+    const wasNewest = current >= frames.length - 1, t = frames[current]?.t;
+    for (const f of frames) if (!list.includes(f)) f.img?.close();
+    frames = list;
+    shown = src;
+    setNote(note);
+    slider.max = frames.length - 1;
+    const near = frames.reduce((a, f, i) => (Math.abs(f.t - t) < Math.abs(frames[a].t - t) ? i : a), 0);
+    showFrame(wasNewest ? frames.length - 1 : near);
+  };
+
+  const todo = list.filter((f) => !sameBox(f)).reverse(); // newest first
+  let done = 0, failed = 0;
+  const jobs = todo.map(async (f) => {
+    try {
+      const img = await image(`${url}&time=${f.time}`, signal);
+      if (signal.aborted) return img.close();
+      f.img?.close();
+      f.img = img;
+      f.box = box;
+      if (f === frames[current] || f === frames.at(-1)) { draw(); label(); }
+    } catch { failed++; }
+    if (!signal.aborted) progress(++done / todo.length);
+  });
+  if (src !== shown) await jobs[0];
+  if (signal.aborted) return;
+  if (src !== shown && isStation && !list.at(-1).img) throw new Error('station image failed');
+  install();
+  await Promise.all(jobs);
+  if (signal.aborted) return;
+
+  message(failed === 0 ? '' : failed === todo.length ? 'NOAA radar isn’t responding. Trying again in 2 minutes.'
+    : !sameBox(frames.at(-1)) ? 'The newest radar image didn’t load.' : '');
+  if (Date.now() - frames.at(-1).t > src.stale) message('NOAA’s newest radar image is old. Conditions may have changed.');
+  if (wantPlay && failed < todo.length) play(true);
+  wantPlay = false;
 }
 
 let settle = 0;
@@ -354,6 +417,13 @@ resize();
 
 fetch('map.json').then((r) => r.json()).then((j) => { outlines = decodeOutlines(j); redraw(); })
   .catch(() => message('Map outlines didn’t load.'));
+
+// Without the station list the app still works, on the national view only.
+fetch('stations.json').then((r) => r.json()).then((j) => {
+  stations = j.map(station);
+  const { src, note } = pickSource();
+  if (src !== NATIONAL || note) load();
+}).catch(() => {});
 
 navigator.permissions?.query({ name: 'geolocation' })
   .then((p) => { if (p.state === 'granted') locate(false); }).catch(() => {});
