@@ -12,6 +12,7 @@
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="preconnect" href="https://opengeo.ncep.noaa.gov" crossorigin>
+<link rel="modulepreload" href="faint.js">
 <link rel="preload" href="map.json" as="fetch" crossorigin>
 <link rel="preload" href="stations.json" as="fetch" crossorigin>
 <style>
@@ -25,6 +26,8 @@
   #side { position: absolute; right: 12px; bottom: 12px; display: grid; gap: 8px; }
   button { width: 44px; height: 44px; padding: 0; border: 1px solid #3d444d; border-radius: 10px;
     background: #161b22; color: #e6edf3; display: grid; place-items: center; cursor: pointer; }
+  #faint { font: 600 12px system-ui, sans-serif; }
+  #faint[aria-pressed=true] { background: #1f6feb; border-color: #58a6ff; }
   button:active { background: #30363d; }
   button:focus-visible, input:focus-visible { outline: 2px solid #58a6ff; outline-offset: 2px; }
   button svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2;
@@ -52,6 +55,7 @@
   <div id="msg" role="alert" hidden></div>
   <div id="src" role="status" hidden></div>
   <div id="side">
+    <button id="faint" aria-pressed="false" aria-label="Show faint echoes" title="Show faint echoes (10 dBZ and below)">Faint</button>
     <button id="in" aria-label="Zoom in"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
     <button id="out" aria-label="Zoom out"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
     <button id="me" aria-label="Go to my location"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></button>

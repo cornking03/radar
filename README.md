@@ -16,9 +16,14 @@ Then open http://localhost:8137.
   super-resolution reflectivity (`<id>_sr_bref`, ~250 m near the station) and names it in the corner. If
   no station is within ~90 miles, or the nearest has no usable image or nothing newer than 20 minutes, it
   stays on the national view and says so. Station data is unfiltered, so expect clutter close to the radar.
-- **Speed:** one image per frame instead of map tiles, about one frame per 4 minutes, all requested at
-  once, and not at much finer detail than the radar has. `BUCKET`, `MARGIN` and each source's `detail` in
-  `app.js` control this.
+- **Faint echoes:** 10 dBZ and below is hidden by default, because it often doesn't reach the ground and
+  draws circles around each station. The **Faint** button shows it (flurries, drizzle) without downloading
+  again. NOAA's server refuses custom colours, so `faint.js` makes those colours transparent in each PNG's
+  palette. The colours were measured against raw MRMS numbers; an unrecognised colour stays visible.
+- **Speed:** one image per frame instead of map tiles, about one frame per 4 minutes, not at finer detail
+  than the radar has. A small rough image comes first, then the newest frame, then every other frame, then
+  the rest. Above 500 KB/s everything downloads at once; below that, three at a time. A download is only
+  abandoned after 15 seconds with no data. The settings are at the top of `app.js`.
 - **Refresh:** every 2 minutes while the page is visible; only new frames are downloaded.
 - **Failures are shown, not hidden:** a banner appears if NOAA doesn't answer or its newest frame is
   over 15 minutes old (20 for a single station), because an empty map would otherwise look like "no rain".
@@ -27,7 +32,7 @@ Then open http://localhost:8137.
 
 ## Files
 
-- `index.html`, `app.js`: the whole app
+- `index.html`, `app.js`, `faint.js`: the whole app
 - `map.json`: state and county lines, built by `tools/build_map.py` (US Census data via us-atlas)
 - `stations.json`: NEXRAD station names and positions, built by `tools/build_stations.py` (NWS list)
 - `icon-*.png`: built by `tools/build_icons.py`
